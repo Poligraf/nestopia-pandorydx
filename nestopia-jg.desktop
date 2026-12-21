@@ -1,0 +1,18 @@
+# https://www.freedesktop.org/wiki/Specifications/desktop-entry-spec/
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=nestopia-jg
+GenericName=NES/Famicom Emulator
+NoDisplay=true
+Comment=Emulate the NES/Famicom
+Icon=nestopia
+TryExec=nestopia-jg
+Exec=nestopia-jg %F
+Terminal=false
+# no mimetype for the fds bios or nsf files
+MimeType=application/x-fds-disk;application/x-nes-rom;
+Categories=Game;Emulator;
+Keywords=emulator;
+StartupNotify=false
+StartupWMClass=nestopia-jg
