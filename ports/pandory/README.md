@@ -18,6 +18,8 @@ The release is a Jolly Good API module (`jg.cpp`). This port leaves `jg.cpp` out
     cmake --build build/pandory
 
 Output: `build/pandory/bin/pandory/nestopia/nestopia`. Without `NESTOPIA_PANDORY_SDK` a PC build is made.
+Tests (PC, no device): `sh ports/pandory/tests/buttons_test.sh` (every cabinet button through the game's input path, plus mutants that
+must fail), `sh ports/pandory/tests/scaling_test.sh` (the picture at 640x480, 1280x720, 1024x600, 384x224, 336x240).
 Unit test of the Start keys: `cd ports/pandory/tests && g++ -std=c++11 -I.. startfilter_test.cpp && ./a.out`.
 
 ## Design
@@ -28,6 +30,10 @@ Unit test of the Start keys: `cd ports/pandory/tests && g++ -std=c++11 -I.. star
 * Frame skip: a picture is not drawn after a frame that ended late (never two in a row); fast forward draws every third.
 * Rewind: 2.0.0 has no rewinder in the core, so the front end keeps a save-state snapshot every second frame (about 20 s,
   at most 20 MB) and steps back one snapshot a frame.
+* Picture size: the game draws at 256x224 into one streaming texture and the GPU scales it. 640x480 keeps the pixel-correct 8:7
+  fit; other output sizes get a whole-number factor (nearest) when the picture would fill at least 60% of the height
+  (`NESTOPIA_SCALE=integer|fit|stretch` overrides). No CPU scaling.
+* Sound: the launcher sets `AUDIODEV=internal`; the game retries a failed open and then tries the default device.
 * The NTSC filter is compiled in the core but never selected: it is the costliest option.
 * `ports/pandory/zlib/` holds zlib 1.2.3's headers only, for reading .zip games; the device's libz.so.1 is linked.
 * Self test (headless, e.g. under qemu), also checks rewind: `NESTOPIA_SELFTEST=300 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy nestopia game.nes`.
