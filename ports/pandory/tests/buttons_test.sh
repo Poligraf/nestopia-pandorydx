@@ -1,6 +1,6 @@
 #!/bin/sh
 # Host-native playability test (playbook 8.7), about 2 minutes. Builds the front end for the PC with -DNESTOPIA_PANDORY_TEST,
-# runs check_buttons.py (every cabinet button through the game's own input path), then five mutants that must FAIL.
+# runs check_buttons.py (every cabinet button through the game's own input path), then eight mutants that must FAIL.
 # Needs: cmake, ninja, g++, SDL2 and zlib development files, python3 (no packages). Usage: sh buttons_test.sh
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd); SRC=$(cd "$HERE/../../.." && pwd); B=${NESTOPIA_TEST_BUILD:-/tmp/nestopia-host-test}
@@ -28,4 +28,7 @@ mutant noL main.cpp '/if (ks\[SDL_SCANCODE_L\]) r1 |= RB_B;/d' "player 2 B unmap
 mutant noBack main.cpp 's/bool back = (sc == SDL_SCANCODE_B || sc == SDL_SCANCODE_L)/bool back = (sc == SDL_SCANCODE_L)/' "B no longer closes the menu"
 mutant noQuit main.cpp 's/case 8: quit = true; break;/case 8: break;/' "the menu's Quit does nothing"
 mutant noHold startfilter.h 's/kHoldBack = 5;/kHoldBack = 0;/' "Start is not held back"
-echo "BUTTON TEST OK: the real build passed and all five mutants failed"
+mutant turboD main.cpp 's/if (ks\[SDL_SCANCODE_D\]) r0 |= RB_TA;/if (ks[SDL_SCANCODE_D]) r0 |= RB_TB;/' "button 4 back to turbo B"
+mutant turboC main.cpp 's/if (ks\[SDL_SCANCODE_C\]) r0 |= RB_TB;/if (ks[SDL_SCANCODE_C]) r0 |= RB_TA;/' "button 3 back to turbo A"
+mutant noSelE main.cpp 's/if (ks\[SDL_SCANCODE_I\] || ks\[SDL_SCANCODE_E\]) r0 |= RB_SELECT;/if (ks[SDL_SCANCODE_I]) r0 |= RB_SELECT;/' "button 5 is not Select"
+echo "BUTTON TEST OK: the real build passed and all eight mutants failed"

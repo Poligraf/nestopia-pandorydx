@@ -9,18 +9,18 @@ GAMES
   Disk System games also need  <card>/pandory/nestopia/bios/disksys.rom  (not included).
 
 CONTROLS (the cabinet)
-  Player 1: arrows, A = NES A, B = NES B, C = turbo A, D = turbo B, 1 = Start, I = Select
-  Player 2: PageUp/PageDown/Home/End, K = A, L = B, M = turbo A, N = turbo B, 2 = Start, 9 = Select
+  Player 1: arrows, A = NES A, B = NES B, C = turbo B, D = turbo A, 1 = Start, E (button 5) or I = Select
+  Player 2: PageUp/PageDown/Home/End, K = A, L = B, M = turbo B, N = turbo A, 2 = Start, O (button 5) or 9 = Select
   1 + 2 pressed together: the menu (Resume, Reset, Save/Load state, State slot, Slow motion, Picture, other game, Quit)
   In lists and menus: arrows move, A (or K) chooses, B (or L) goes back.
 
 SHORTCUTS IN THE GAME
   F (hold)         fast forward (3x)
   Select + F       save state (to the current slot)
-  Select + E       load state
+  Select + C       load state (button 3; with the Select key I, Select + E also loads)
   Select + D       slow motion on / off (half speed)
   The menu does all of this too, and chooses the state slot (1 to 4).
-  Sound is off while fast forwarding or in slow motion. Every picture is drawn (no frame skip). E does nothing (rewind was removed).
+  Sound is off while fast forwarding or in slow motion. Every picture is drawn (no frame skip). Player 2's P (button 6) does nothing.
 
 FILES
   saves/<game>.sav       battery saves (written when the game is left)

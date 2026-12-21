@@ -1044,10 +1044,10 @@ int main(int argc, char **argv) {
                     S.cancelStart.fetch_or(3);
                     uiDirty = true;
                 }
-            } else { // playing: the shortcuts (E and F are free buttons on the cabinet)
-                bool sel = ks[SDL_SCANCODE_I] != 0;
+            } else { // playing: the shortcuts. Select is button 5 (E) or the cabinet's Select key (I).
+                bool selI = ks[SDL_SCANCODE_I] != 0, sel = selI || ks[SDL_SCANCODE_E] != 0;
                 if (!rep && sel && sc == SDL_SCANCODE_F) S.cmd.store(CMD_SAVE);
-                else if (!rep && sel && sc == SDL_SCANCODE_E) S.cmd.store(CMD_LOAD);
+                else if (!rep && ((selI && sc == SDL_SCANCODE_E) || (sel && sc == SDL_SCANCODE_C))) S.cmd.store(CMD_LOAD);
                 else if (!rep && sel && sc == SDL_SCANCODE_D) {
                     int v = !S.speedSlow.load(); S.speedSlow.store(v); osd(v ? "Slow motion" : "Normal speed");
                 }
@@ -1064,9 +1064,9 @@ int main(int argc, char **argv) {
             if (ks[SDL_SCANCODE_RIGHT]) r0 |= RB_RIGHT;
             if (ks[SDL_SCANCODE_A]) r0 |= RB_A;
             if (ks[SDL_SCANCODE_B]) r0 |= RB_B;
-            if (ks[SDL_SCANCODE_C]) r0 |= RB_TA;
-            if (ks[SDL_SCANCODE_D]) r0 |= RB_TB;
-            if (ks[SDL_SCANCODE_I]) r0 |= RB_SELECT;
+            if (ks[SDL_SCANCODE_C]) r0 |= RB_TB;
+            if (ks[SDL_SCANCODE_D]) r0 |= RB_TA;
+            if (ks[SDL_SCANCODE_I] || ks[SDL_SCANCODE_E]) r0 |= RB_SELECT; // Select: button 5 (E) or the Select key
             if (ks[SDL_SCANCODE_1]) r0 |= RB_START;
             if (ks[SDL_SCANCODE_PAGEUP]) r1 |= RB_UP;
             if (ks[SDL_SCANCODE_PAGEDOWN]) r1 |= RB_DOWN;
@@ -1074,12 +1074,12 @@ int main(int argc, char **argv) {
             if (ks[SDL_SCANCODE_END]) r1 |= RB_RIGHT;
             if (ks[SDL_SCANCODE_K]) r1 |= RB_A;
             if (ks[SDL_SCANCODE_L]) r1 |= RB_B;
-            if (ks[SDL_SCANCODE_M]) r1 |= RB_TA;
-            if (ks[SDL_SCANCODE_N]) r1 |= RB_TB;
-            if (ks[SDL_SCANCODE_9]) r1 |= RB_SELECT;
+            if (ks[SDL_SCANCODE_M]) r1 |= RB_TB;
+            if (ks[SDL_SCANCODE_N]) r1 |= RB_TA;
+            if (ks[SDL_SCANCODE_9] || ks[SDL_SCANCODE_O]) r1 |= RB_SELECT; // player 2: button 5 (O) or 9
             if (ks[SDL_SCANCODE_2]) r1 |= RB_START;
             S.raw[0].store(r0); S.raw[1].store(r1);
-            S.ff.store(ks[SDL_SCANCODE_F] && !ks[SDL_SCANCODE_I]);
+            S.ff.store(ks[SDL_SCANCODE_F] && !ks[SDL_SCANCODE_I] && !ks[SDL_SCANCODE_E]);
             pandory::ChordRelease(ks[SDL_SCANCODE_1] != 0, ks[SDL_SCANCODE_2] != 0, chordLatched);
         } else {
             S.raw[0].store(0); S.raw[1].store(0); S.ff.store(0);
@@ -1101,6 +1101,10 @@ int main(int argc, char **argv) {
                      (unsigned)g_padBits[1].load(), (int)S.ff.load(), (int)S.speedSlow.load(), (int)S.slot.load(),
                      g_menuSel, g_sel, (int)S.running.load());
             if (strcmp(now, tLast)) { fprintf(stderr, "T f=%d %s\n", tFrame, now); strcpy(tLast, now); }
+            static uint32_t tOsdSeq = 0;
+            SDL_LockMutex(S.osdMutex);
+            if (S.osdSeq != tOsdSeq) { tOsdSeq = S.osdSeq; fprintf(stderr, "T osd: %s\n", S.osd); }
+            SDL_UnlockMutex(S.osdMutex);
             if (tExit && tFrame >= tExit) { tLimit = true; quit = true; }
         }
 #endif

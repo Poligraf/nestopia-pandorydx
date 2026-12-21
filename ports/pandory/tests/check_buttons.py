@@ -48,9 +48,9 @@ def seen(lines, a, b, field, val): return any(l[FIELDS[field]] == val for l in w
 # ---------------------------------------------------------------- 1. every game button, both players
 buttons = [  # (key, player, expected pad value, turbo)
     ('UP', 0, UP, 0), ('DOWN', 0, DOWN, 0), ('LEFT', 0, LEFT, 0), ('RIGHT', 0, RIGHT, 0), ('A', 0, PA, 0), ('B', 0, PB, 0),
-    ('C', 0, PA, 1), ('D', 0, PB, 1), ('I', 0, SELECT, 0), ('K1', 0, START, 0),
+    ('C', 0, PB, 1), ('D', 0, PA, 1), ('I', 0, SELECT, 0), ('E', 0, SELECT, 0), ('K1', 0, START, 0),
     ('PGUP', 1, UP, 0), ('PGDN', 1, DOWN, 0), ('HOME', 1, LEFT, 0), ('END', 1, RIGHT, 0), ('K', 1, PA, 0), ('L', 1, PB, 0),
-    ('M', 1, PA, 1), ('N', 1, PB, 1), ('K9', 1, SELECT, 0), ('K2', 1, START, 0)]
+    ('M', 1, PB, 1), ('N', 1, PA, 1), ('K9', 1, SELECT, 0), ('O', 1, SELECT, 0), ('K2', 1, START, 0)]
 keys = []; STEP = 45
 for i, (k, pl, val, turbo) in enumerate(buttons):
     keys += [(40 + i * STEP, k, 'd'), (40 + i * STEP + 28, k, 'u')]
@@ -69,10 +69,10 @@ for i, (k, pl, val, turbo) in enumerate(buttons):
     a = at(lines, f0 + 38)
     check(a and a[FIELDS[field]] == 0, '%s: pad not released after key-up' % k)
 check(all(l[1] == 'play' for l in lines if l[0] > 25), 'a game button changed the screen')
-# buttons the game has no use for stay unmapped: O, P and E (rewind was removed) do nothing
-lines2, p2, d2, err2 = run('unmapped', [(40, 'O', 'd'), (80, 'O', 'u'), (90, 'P', 'd'), (130, 'P', 'u'), (140, 'E', 'd'), (180, 'E', 'u')], 210)
+# buttons the game has no use for stay unmapped: P (player 2's button 6) does nothing
+lines2, p2, d2, err2 = run('unmapped', [(40, 'P', 'd'), (80, 'P', 'u')], 120)
 check(all(l[2] == 0 and l[3] == 0 and l[4] == 0 and l[5] == 0 and l[1] == 'play' for l in lines2 if l[0] > 20),
-      'O, P or E (unmapped buttons) did something')
+      'P (an unmapped button) did something')
 
 # ---------------------------------------------------------------- 2. shortcuts in the game
 keys = [(40, 'E', 'd'), (80, 'E', 'u'), (100, 'F', 'd'), (140, 'F', 'u'),
@@ -94,6 +94,19 @@ for name, order in (('chord12', (('K1', 30), ('K2', 33))), ('chord21', (('K2', 3
     m = re.search(r'T startframes=(\d+),(\d+)', err)
     check(m and (m[1], m[2]) == ('0', '0'), '%s: Start reached the core for %s frames before the menu opened' % (name, m and m.groups()))
     check(at(lines, 100)[1] == 'menu', '%s: the menu did not open' % name)
+
+# Select is button 5 (E): Select+F saves, Select+C loads, Select+D slow motion, and F is not fast forward while Select is held
+keys = [(40, 'E', 'd'), (50, 'F', 'd'), (55, 'F', 'u'), (60, 'E', 'u'),            # E + F: save
+        (80, 'E', 'd'), (90, 'C', 'd'), (95, 'C', 'u'), (100, 'E', 'u'),            # E + C: load
+        (120, 'E', 'd'), (130, 'D', 'd'), (135, 'D', 'u'), (140, 'E', 'u'),         # E + D: slow motion on
+        (160, 'E', 'd'), (170, 'D', 'd'), (175, 'D', 'u'), (180, 'E', 'u'),         # and off
+        (200, 'F', 'd'), (240, 'F', 'u')]                                           # F alone: fast forward
+lines, p, d, err = run('selectE', keys, 260)
+check(re.search(r'T osd: State 1 saved', err) is not None, 'Select (E) + F did not save the state')
+check(re.search(r'T osd: State 1 loaded', err) is not None, 'Select (E) + C did not load the state')
+check(at(lines, 150)[FIELDS['slow']] == 1 and at(lines, 190)[FIELDS['slow']] == 0, 'Select (E) + D did not switch slow motion on and off')
+check(not seen(lines, 40, 195, 'ffwd', 1), 'F started fast forward while Select (E) was held')
+check(seen(lines, 210, 239, 'ffwd', 1), 'F alone is not fast forward')
 
 # ---------------------------------------------------------------- 3. menu: open/close with Start+Start (both orders), navigation, both players
 keys = [(30, 'K1', 'd'), (33, 'K2', 'd'), (70, 'K1', 'u'), (71, 'K2', 'u'),                         # open (1 then 2)
