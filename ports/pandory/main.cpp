@@ -6,7 +6,7 @@
 //
 // Threads:
 //   main      window, renderer, GL context (never released: playbook 6.2), events, texture upload and present, menus
-//   emulator  the core (Execute), audio ring writer, rewind / fast forward / slowdown pacing, save states
+//   emulator  the core (Execute), audio ring writer, fast forward / slow motion pacing, save states
 //   audio     SDL's callback thread; it only drains a ring buffer
 // The emulator thread hands finished pictures to the main thread through a triple buffer, so the upload, the present
 // and the GPU's wait run in parallel with the next frame's emulation.
@@ -65,9 +65,7 @@ const double kNtscFps = 60.098814, kPalFps = 50.006978;
 // Small helpers
 
 bool g_profile = false;
-bool g_frameskip = true;
 bool g_filterLinear = true;
-bool g_rewindOn = true;
 
 void logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void logf(const char *fmt, ...) {
@@ -228,7 +226,7 @@ struct Shared {
     std::atomic<int> cancelStart;   // bit 0/1: drop that player's pending Start
     // control
     std::atomic<int> quit, wantPause, isPaused, cmd, slot, speedSlow, running;
-    std::atomic<int> ff, rw, audioOk;
+    std::atomic<int> ff, audioOk;
     // profile
     std::atomic<uint32_t> upUs, presUs, presCount;
     // OSD message from the emulator thread
@@ -268,8 +266,10 @@ Video::Output g_video;
 Sound::Output g_sound;
 Input::Controllers g_input;
 int16_t g_audBuf[1024];
-void rewind_clear();
 std::atomic<uint32_t> g_padBits[2];
+#ifdef NESTOPIA_PANDORY_TEST
+std::atomic<int> g_testStart[2]; // frames in which Start reached the core (host test)
+#endif
 
 bool NST_CALLBACK cb_videolock(void *, Video::Output &v) {
     v.pixels = S.buf[S.back];
@@ -282,15 +282,20 @@ uint32_t ring_fill() { return S.wpos.load() - S.rpos.load(); }
 
 bool g_pushAudio = true; // emulator thread only
 
-bool NST_CALLBACK cb_soundlock(void *, Sound::Output &) {
-    if (!g_pushAudio) return true;
+// The core calls lock before it writes a frame's sound and unlock after. It reports in length[0] how many samples it really
+// wrote (about 798.7 a frame at 48 kHz, not a whole number), and writes no more than length[0] the next time: the length is
+// put back to a full frame after every frame, as the upstream front end does (jg.cpp), and the samples written are pushed
+// from unlock, when they exist.
+bool NST_CALLBACK cb_soundlock(void *, Sound::Output &) { return true; }
+void NST_CALLBACK cb_soundunlock(void *, Sound::Output &o) {
+    const uint32_t n = std::min<uint32_t>(o.length[0], S.spf);
+    o.length[0] = S.spf;
+    if (!g_pushAudio) return;
     uint32_t w = S.wpos.load();
-    if (kRingSize - (w - S.rpos.load()) < S.spf) return true; // never overrun the reader
-    for (unsigned i = 0; i < S.spf; ++i) S.ring[(w + i) & (kRingSize - 1)] = g_audBuf[i];
-    S.wpos.store(w + S.spf);
-    return true;
+    if (kRingSize - (w - S.rpos.load()) < n) return; // never overrun the reader
+    for (unsigned i = 0; i < n; ++i) S.ring[(w + i) & (kRingSize - 1)] = g_audBuf[i];
+    S.wpos.store(w + n);
 }
-void NST_CALLBACK cb_soundunlock(void *, Sound::Output &) {}
 
 void NST_CALLBACK cb_event(void *, User::Event ev, const void *data) {
     switch (ev) {
@@ -423,8 +428,6 @@ bool game_load(const std::string &path) {
 
     if (m.Is(Machine::DISK)) Fds(g_emu).InsertDisk(0, 0);
 
-    rewind_clear();
-
     m.Power(true);
     logf("rom: running %s, %s, %u audio samples a frame\n", path.c_str(), S.pal ? "PAL" : "NTSC", S.spf);
     return true;
@@ -432,36 +435,7 @@ bool game_load(const std::string &path) {
 
 void game_unload() {
     Machine m(g_emu);
-    rewind_clear();
     if (m.Is(Machine::GAME)) { m.Power(false); m.Unload(); } // writes the battery save through cb_file
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Rewind. Release 2.0.0 of the core no longer has the old rewinder, so this keeps its own: a save state of the machine
-// every second frame, in memory. Rewinding loads the newest one and runs that frame again, one step a frame, so it goes
-// backwards at twice the speed of the game. About 20 seconds, within a memory budget (the device has little).
-
-std::deque<std::string> g_snaps;
-size_t g_snapBytes = 0;
-const size_t kSnapBudget = 20u << 20, kSnapMax = 600;
-
-void rewind_clear() { g_snaps.clear(); g_snapBytes = 0; }
-void rewind_capture() {
-    std::ostringstream o(std::ios::out | std::ios::binary);
-    if (NES_FAILED(Machine(g_emu).SaveState(o))) return;
-    g_snaps.push_back(o.str());
-    g_snapBytes += g_snaps.back().size();
-    while (g_snaps.size() > kSnapMax || g_snapBytes > kSnapBudget) { g_snapBytes -= g_snaps.front().size(); g_snaps.pop_front(); }
-}
-bool rewind_step() { // false: nothing older is kept
-    while (!g_snaps.empty()) {
-        std::string s; s.swap(g_snaps.back());
-        g_snaps.pop_back();
-        g_snapBytes -= s.size();
-        std::istringstream is(s, std::ios::in | std::ios::binary);
-        if (!NES_FAILED(Machine(g_emu).LoadState(is))) return true;
-    }
-    return false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -486,7 +460,6 @@ void do_load() {
     std::ifstream f(state_path(slot).c_str(), std::ios::in | std::ios::binary);
     if (!f.is_open()) { osd("State %d is empty", slot + 1); return; }
     if (NES_FAILED(Machine(g_emu).LoadState(f))) { osd("Load failed"); return; }
-    rewind_clear();
     osd("State %d loaded", slot + 1);
 }
 
@@ -513,11 +486,10 @@ int emu_thread(void *) {
     pandory::StartHold hold[2];
     uint64_t deadline = now_us();
     unsigned frame = 0, ffCount = 0;
-    int lastSkipped = 0;
     // profile window
     uint64_t winStart = now_us(), execUs = 0;
-    unsigned winFrames = 0, winSkipped = 0, uppedAtStart = 0;
-    uint64_t waitUs = 0, capUs = 0;
+    unsigned winFrames = 0, uppedAtStart = 0;
+    uint64_t waitUs = 0;
     (void)uppedAtStart;
 
     while (!S.quit.load()) {
@@ -526,7 +498,7 @@ int emu_thread(void *) {
             while ((S.wantPause.load() || !S.running.load()) && !S.quit.load()) SDL_Delay(5);
             S.isPaused.store(0);
             deadline = now_us();
-            winStart = now_us(); winFrames = winSkipped = 0; execUs = waitUs = capUs = 0;
+            winStart = now_us(); winFrames = 0; execUs = waitUs = 0;
             for (int p = 0; p < 2; ++p) hold[p].Cancel();
             continue;
         }
@@ -535,10 +507,10 @@ int emu_thread(void *) {
         int cmd = S.cmd.exchange(CMD_NONE);
         if (cmd == CMD_SAVE) do_save();
         else if (cmd == CMD_LOAD) do_load();
-        else if (cmd == CMD_RESET) { Machine(g_emu).Reset(false); rewind_clear(); osd("Reset"); }
+        else if (cmd == CMD_RESET) { Machine(g_emu).Reset(false); osd("Reset"); }
 
-        const bool ff = S.ff.load() != 0, rw = S.rw.load() != 0, slow = S.speedSlow.load() != 0;
-        const bool special = ff || rw || slow || !S.audioOk.load(); // no sound device: pace by the clock
+        const bool ff = S.ff.load() != 0, slow = S.speedSlow.load() != 0;
+        const bool special = ff || slow || !S.audioOk.load(); // no sound device: pace by the clock
         const double fps = S.pal ? kPalFps : kNtscFps;
 
         // Pacing
@@ -548,7 +520,7 @@ int emu_thread(void *) {
             while (!S.quit.load() && !S.wantPause.load() && ring_fill() > 2 * S.spf) SDL_Delay(1);
             deadline = now_us();
         } else {
-            double factor = ff ? 3.0 : (slow && !rw ? 0.5 : 1.0);
+            double factor = ff ? 3.0 : (slow ? 0.5 : 1.0);
             deadline += (uint64_t)(1000000.0 / (fps * factor));
             uint64_t n = now_us();
             if (deadline > n) { if (deadline - n > 1500) SDL_Delay((uint32_t)((deadline - n - 500) / 1000)); while (now_us() < deadline) {} }
@@ -565,30 +537,20 @@ int emu_thread(void *) {
             uint32_t r = S.raw[p].load();
             bool st = hold[p].Step((r & RB_START) != 0);
             g_padBits[p].store(pad_from_raw(r, st, frame >> 1));
+#ifdef NESTOPIA_PANDORY_TEST
+            if (st) ++g_testStart[p];
+#endif
         }
 
-        // Drawing this frame? (skip rule: playbook 9.2; fast forward draws every third frame)
+        // Every picture is drawn (no frame skip); only fast forward draws every third frame.
         bool draw = true;
         if (ff && (++ffCount % 3) != 0) draw = false;
-        if (!special && g_frameskip && !lastSkipped && ring_fill() < S.spf) draw = false; // the last frame ended late
-        lastSkipped = draw ? 0 : 1;
-
-        bool run = true;
-        if (rw) {
-            if (!rewind_step()) { run = false; osd("Nothing older to rewind to"); }
-            else draw = true;
-        } else if (g_rewindOn && (frame & 1) == 0) {
-            uint64_t c0 = now_us();
-            rewind_capture();
-            capUs += now_us() - c0;
-        }
         uint64_t t0 = now_us();
-        if (run) g_emu.Execute(draw ? &g_video : NULL, &g_sound, &g_input);
+        g_emu.Execute(draw ? &g_video : NULL, &g_sound, &g_input);
         execUs += now_us() - t0;
         ++frame; ++winFrames;
-        if (!draw) ++winSkipped;
 
-        if (draw && run) {
+        if (draw) {
             SDL_LockMutex(S.frameMutex);
             std::swap(S.back, S.ready);
             S.fresh = true;
@@ -601,12 +563,12 @@ int emu_thread(void *) {
             if (g_profile && !special) {
                 uint32_t pc = S.presCount.exchange(0), pu = S.presUs.exchange(0), up = S.upUs.exchange(0);
                 logf("profile: %.1f fps | emu %.1f ms (execute) | picture %.1f (upload %.1f present %.1f) | wait %.1f ms a frame "
-                     "| rewind snapshots %.2f ms a frame | %u of %u pictures skipped | audio %u\n",
+                     "| audio %u\n",
                      winFrames * 1e6 / (double)(t - winStart), execUs / 1000.0 / winFrames,
                      pc ? (up + pu) / 1000.0 / pc : 0.0, pc ? up / 1000.0 / pc : 0.0, pc ? pu / 1000.0 / pc : 0.0,
-                     waitUs / 1000.0 / winFrames, capUs / 1000.0 / winFrames, winSkipped, winFrames, ring_fill());
+                     waitUs / 1000.0 / winFrames, ring_fill());
             }
-            winStart = t; winFrames = winSkipped = 0; execUs = waitUs = capUs = 0;
+            winStart = t; winFrames = 0; execUs = waitUs = 0;
         }
     }
     S.isPaused.store(1);
@@ -730,7 +692,7 @@ void menu_draw() {
         ui_text(32, 32 + i * 12, line, sel ? kWhite : kGrey);
     }
     ui_text(8, 156, "Keys in the game:", kOrange);
-    ui_text(8, 168, "E held: rewind    F held: fast forward", kGrey);
+    ui_text(8, 168, "F held: fast forward", kGrey);
     ui_text(8, 180, "Select+F: save state   Select+E: load", kGrey);
     ui_text(8, 192, "Select+D: slow motion on/off", kGrey);
     ui_text(8, 204, "1+2 together: this menu", kGrey);
@@ -808,11 +770,8 @@ int main(int argc, char **argv) {
     mkdir(S.saveDir.c_str(), 0755);
 
     g_profile = getenv("NESTOPIA_PROFILE") && atoi(getenv("NESTOPIA_PROFILE"));
-    g_frameskip = !(getenv("NESTOPIA_FRAMESKIP") && atoi(getenv("NESTOPIA_FRAMESKIP")) == 0);
-    g_rewindOn = !(getenv("NESTOPIA_REWIND") && atoi(getenv("NESTOPIA_REWIND")) == 0);
     g_filterLinear = !(getenv("NESTOPIA_FILTER") && atoi(getenv("NESTOPIA_FILTER")) == 0);
-    logf("frame skip: %s\nrewind: %s\nprofile: %s\nrom folder: %s\n", g_frameskip ? "on (1 in a row at most)" : "off",
-         g_rewindOn ? "on (a snapshot every second frame)" : "off", g_profile ? "on" : "off (set NESTOPIA_PROFILE=1 in the launcher)", S.romDir.c_str());
+    logf("frame skip: none (every picture is drawn)\nprofile: %s\nrom folder: %s\n", g_profile ? "on" : "off (set NESTOPIA_PROFILE=1 in the launcher)", S.romDir.c_str());
 
     // Self test: run frames headless (no window) and print what came out. Used under qemu.
     const char *selftest = getenv("NESTOPIA_SELFTEST");
@@ -826,7 +785,7 @@ int main(int argc, char **argv) {
     S.ring = (int16_t *)calloc(kRingSize, 2);
     S.rpos = 0; S.wpos = 0;
     S.raw[0] = S.raw[1] = 0; S.cancelStart = 0;
-    S.quit = 0; S.wantPause = 0; S.isPaused = 0; S.cmd = 0; S.slot = 0; S.speedSlow = 0; S.running = 0; S.ff = 0; S.rw = 0; S.audioOk = 0;
+    S.quit = 0; S.wantPause = 0; S.isPaused = 0; S.cmd = 0; S.slot = 0; S.speedSlow = 0; S.running = 0; S.ff = 0; S.audioOk = 0;
     S.upUs = S.presUs = S.presCount = 0;
     S.pal = false; S.spf = kRate / 60;
     g_padBits[0] = g_padBits[1] = 0;
@@ -848,22 +807,10 @@ int main(int argc, char **argv) {
         if (startRom.empty() || !game_load(startRom)) return 2;
         int frames = atoi(selftest) > 0 ? atoi(selftest) : 120;
         S.back = 0;
-        std::vector<uint32_t> seen;
         for (int i = 0; i < frames; ++i) {
             g_padBits[0].store(i > 10 && i < 20 ? Input::Controllers::Pad::START : 0);
             g_pushAudio = false;
-            if (i >= 60) rewind_capture(); // one snapshot before each of the last frames, as the emulator thread does
             g_emu.Execute(&g_video, &g_sound, &g_input);
-            if (i >= 60) seen.push_back(S.buf[0][(kCropTop + 10) * (kPitch / 4) + 10]);
-        }
-        {   // rewind: the k-th step back must show the picture of frame (frames - k)
-            int bad = 0, steps = std::min<int>(40, (int)seen.size() - 1);
-            for (int k = 1; k <= steps; ++k) {
-                if (!rewind_step()) { ++bad; break; }
-                g_emu.Execute(&g_video, &g_sound, &g_input);
-                if (S.buf[0][(kCropTop + 10) * (kPitch / 4) + 10] != seen[seen.size() - k]) ++bad;
-            }
-            logf("selftest: rewind %d steps, %d wrong (%zu snapshots kept, %zu bytes)\n", steps, bad, g_snaps.size(), g_snapBytes);
         }
         uint32_t px = S.buf[0][(kCropTop + 10) * (kPitch / 4) + 10];
         uint64_t sum = 0; int16_t peak = 0;
@@ -1122,11 +1069,10 @@ int main(int argc, char **argv) {
             if (ks[SDL_SCANCODE_9]) r1 |= RB_SELECT;
             if (ks[SDL_SCANCODE_2]) r1 |= RB_START;
             S.raw[0].store(r0); S.raw[1].store(r1);
-            S.rw.store(ks[SDL_SCANCODE_E] && !ks[SDL_SCANCODE_I]);
             S.ff.store(ks[SDL_SCANCODE_F] && !ks[SDL_SCANCODE_I]);
             pandory::ChordRelease(ks[SDL_SCANCODE_1] != 0, ks[SDL_SCANCODE_2] != 0, chordLatched);
         } else {
-            S.raw[0].store(0); S.raw[1].store(0); S.rw.store(0); S.ff.store(0);
+            S.raw[0].store(0); S.raw[1].store(0); S.ff.store(0);
             pandory::ChordRelease(ks[SDL_SCANCODE_1] != 0, ks[SDL_SCANCODE_2] != 0, chordLatched);
         }
 
@@ -1135,14 +1081,14 @@ int main(int argc, char **argv) {
         if (S.osdSeq != osdShownSeq) { osdShownSeq = S.osdSeq; snprintf(osdText, sizeof osdText, "%s", S.osd); osdUntil = SDL_GetTicks() + 1800; }
         SDL_UnlockMutex(S.osdMutex);
         bool osdOn = SDL_GetTicks() < osdUntil;
-        if (S.ff.load() || S.rw.load()) { snprintf(osdText, sizeof osdText, "%s", S.rw.load() ? "<< Rewind" : "Fast forward >>"); osdOn = true; osdUntil = 0; }
+        if (S.ff.load()) { snprintf(osdText, sizeof osdText, "%s", "Fast forward >>"); osdOn = true; osdUntil = 0; }
 
 #ifdef NESTOPIA_PANDORY_TEST
         {
             char now[256];
-            snprintf(now, sizeof now, "screen=%s pad0=%x pad1=%x rewind=%d ffwd=%d slow=%d slot=%d menusel=%d sel=%d running=%d",
+            snprintf(now, sizeof now, "screen=%s pad0=%x pad1=%x ffwd=%d slow=%d slot=%d menusel=%d sel=%d running=%d",
                      screen == SCR_BROWSER ? "browser" : screen == SCR_MENU ? "menu" : "play", (unsigned)g_padBits[0].load(),
-                     (unsigned)g_padBits[1].load(), (int)S.rw.load(), (int)S.ff.load(), (int)S.speedSlow.load(), (int)S.slot.load(),
+                     (unsigned)g_padBits[1].load(), (int)S.ff.load(), (int)S.speedSlow.load(), (int)S.slot.load(),
                      g_menuSel, g_sel, (int)S.running.load());
             if (strcmp(now, tLast)) { fprintf(stderr, "T f=%d %s\n", tFrame, now); strcpy(tLast, now); }
             if (tExit && tFrame >= tExit) { tLimit = true; quit = true; }
@@ -1176,7 +1122,7 @@ int main(int argc, char **argv) {
             SDL_RenderCopy(g_ren, g_uiTex, NULL, NULL);
             SDL_RenderPresent(g_ren);
             SDL_Delay(16);
-        } else if (newFrame || osdOn || S.ff.load() || S.rw.load()) {
+        } else if (newFrame || osdOn || S.ff.load()) {
             uint64_t t0 = now_us();
             draw_game(osdOn, osdText);
             SDL_RenderPresent(g_ren);
@@ -1207,6 +1153,7 @@ int main(int argc, char **argv) {
 #endif
     }
 #ifdef NESTOPIA_PANDORY_TEST
+    fprintf(stderr, "T startframes=%d,%d\n", g_testStart[0].load(), g_testStart[1].load());
     fprintf(stderr, "T exit: %s\n", tLimit ? "frame limit" : "game quit");
 #endif
 

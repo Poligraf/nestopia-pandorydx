@@ -24,16 +24,16 @@ Unit test of the Start keys: `cd ports/pandory/tests && g++ -std=c++11 -I.. star
 
 ## Design
 
-* Threads: main (window, GL context, events, upload/present, menus), emulator (core, audio ring, rewind / fast forward / slow
+* Threads: main (window, GL context, events, upload/present, menus), emulator (core, audio ring, fast forward / slow
   motion pacing, save states), SDL's audio callback. Pictures go through a triple buffer.
 * No GL context handover: everything that touches SDL's renderer stays on the main thread (playbook 6.2).
-* Frame skip: a picture is not drawn after a frame that ended late (never two in a row); fast forward draws every third.
-* Rewind: 2.0.0 has no rewinder in the core, so the front end keeps a save-state snapshot every second frame (about 20 s,
-  at most 20 MB) and steps back one snapshot a frame.
+* No frame skip: every picture is drawn; only fast forward draws every third. No rewind (removed after a device test).
+* Sound: the core reports how many samples it wrote (about 798.7 a frame) and writes no more than `length[0]` next time, so
+  `length[0]` is reset after every frame and the samples are pushed from the unlock callback (as upstream's jg.cpp does).
 * Picture size: the game draws at 256x224 into one streaming texture and the GPU scales it. 640x480 keeps the pixel-correct 8:7
   fit; other output sizes get a whole-number factor (nearest) when the picture would fill at least 60% of the height
   (`NESTOPIA_SCALE=integer|fit|stretch` overrides). No CPU scaling.
 * Sound: the launcher sets `AUDIODEV=internal`; the game retries a failed open and then tries the default device.
 * The NTSC filter is compiled in the core but never selected: it is the costliest option.
 * `ports/pandory/zlib/` holds zlib 1.2.3's headers only, for reading .zip games; the device's libz.so.1 is linked.
-* Self test (headless, e.g. under qemu), also checks rewind: `NESTOPIA_SELFTEST=300 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy nestopia game.nes`.
+* Self test (headless, e.g. under qemu), `NESTOPIA_SELFTEST=300 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy nestopia game.nes`.

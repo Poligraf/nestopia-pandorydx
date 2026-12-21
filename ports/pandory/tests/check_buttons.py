@@ -28,13 +28,13 @@ def run(name, keys, last, rom_arg=True, extra=None):
     p = subprocess.run(args, cwd=d, env=env, capture_output=True, text=True, timeout=300)
     lines = []
     for l in p.stderr.splitlines():
-        m = re.match(r'T f=(\d+) screen=(\w+) pad0=([0-9a-f]+) pad1=([0-9a-f]+) rewind=(\d) ffwd=(\d) slow=(\d) slot=(\d) menusel=(\d+) sel=(\d+) running=(\d)', l)
+        m = re.match(r'T f=(\d+) screen=(\w+) pad0=([0-9a-f]+) pad1=([0-9a-f]+) ffwd=(\d) slow=(\d) slot=(\d) menusel=(\d+) sel=(\d+) running=(\d)', l)
         if m:
-            f, scr = int(m[1]), m[2]; v = [int(m[i], 16) for i in (3, 4)] + [int(m[i]) for i in range(5, 12)]
+            f, scr = int(m[1]), m[2]; v = [int(m[i], 16) for i in (3, 4)] + [int(m[i]) for i in range(5, 11)]
             lines.append((f, scr, *v))
     return lines, p, d, p.stderr
 
-FIELDS = dict(pad0=2, pad1=3, rewind=4, ffwd=5, slow=6, slot=7, menusel=8, sel=9, running=10)
+FIELDS = dict(pad0=2, pad1=3, ffwd=4, slow=5, slot=6, menusel=7, sel=8, running=9)
 def at(lines, f):
     cur = None
     for l in lines:
@@ -69,10 +69,10 @@ for i, (k, pl, val, turbo) in enumerate(buttons):
     a = at(lines, f0 + 38)
     check(a and a[FIELDS[field]] == 0, '%s: pad not released after key-up' % k)
 check(all(l[1] == 'play' for l in lines if l[0] > 25), 'a game button changed the screen')
-# buttons the game has no use for stay unmapped: O, P do nothing
-lines2, p2, d2, err2 = run('unmapped', [(40, 'O', 'd'), (80, 'O', 'u'), (90, 'P', 'd'), (130, 'P', 'u')], 160)
-check(all(l[2] == 0 and l[3] == 0 and l[4] == 0 and l[5] == 0 and l[6] == 0 and l[1] == 'play' for l in lines2 if l[0] > 20),
-      'O or P (unmapped buttons) did something')
+# buttons the game has no use for stay unmapped: O, P and E (rewind was removed) do nothing
+lines2, p2, d2, err2 = run('unmapped', [(40, 'O', 'd'), (80, 'O', 'u'), (90, 'P', 'd'), (130, 'P', 'u'), (140, 'E', 'd'), (180, 'E', 'u')], 210)
+check(all(l[2] == 0 and l[3] == 0 and l[4] == 0 and l[5] == 0 and l[1] == 'play' for l in lines2 if l[0] > 20),
+      'O, P or E (unmapped buttons) did something')
 
 # ---------------------------------------------------------------- 2. shortcuts in the game
 keys = [(40, 'E', 'd'), (80, 'E', 'u'), (100, 'F', 'd'), (140, 'F', 'u'),
@@ -80,13 +80,20 @@ keys = [(40, 'E', 'd'), (80, 'E', 'u'), (100, 'F', 'd'), (140, 'F', 'u'),
         (260, 'I', 'd'), (265, 'F', 'd'), (270, 'F', 'u'), (275, 'E', 'd'), (280, 'E', 'u'), (300, 'I', 'u')]  # Select+F saves, Select+E loads
 # Select+D pressed twice, the second time needs the first to have registered
 lines, p, d, err = run('short', keys, 340)
-check(seen(lines, 60, 79, 'rewind', 1) and at(lines, 90)[FIELDS['rewind']] == 0, 'E (hold) is not rewind')
 check(seen(lines, 120, 139, 'ffwd', 1) and at(lines, 150)[FIELDS['ffwd']] == 0, 'F (hold) is not fast forward')
 check(at(lines, 190)[FIELDS['slow']] == 1, 'Select+D did not switch slow motion on')
 check(at(lines, 230)[FIELDS['slow']] == 0, 'Select+D (second time) did not switch slow motion off')
-check(not seen(lines, 262, 299, 'ffwd', 1) and not seen(lines, 262, 299, 'rewind', 1), 'Select+F / Select+E also started fast forward or rewind')
+check(not seen(lines, 262, 299, 'ffwd', 1), 'Select+F also started fast forward')
 saved = [f for f in os.listdir(d + '/saves') if re.search(r'\.s\d$', f)] if os.path.isdir(d + '/saves') else []
 check(len(saved) == 1 and os.path.getsize(d + '/saves/' + saved[0]) > 1000, 'Select+F did not write a save state: %s' % saved)
+
+# the first Start key of a chord must never reach the game (counted on the emulator thread, so no frame can fall between samples)
+for name, order in (('chord12', (('K1', 30), ('K2', 33))), ('chord21', (('K2', 30), ('K1', 33)))):
+    keys = [(order[0][1], order[0][0], 'd'), (order[1][1], order[1][0], 'd'), (60, 'K1', 'u'), (61, 'K2', 'u')]
+    lines, p, d, err = run(name, keys, 120)
+    m = re.search(r'T startframes=(\d+),(\d+)', err)
+    check(m and (m[1], m[2]) == ('0', '0'), '%s: Start reached the core for %s frames before the menu opened' % (name, m and m.groups()))
+    check(at(lines, 100)[1] == 'menu', '%s: the menu did not open' % name)
 
 # ---------------------------------------------------------------- 3. menu: open/close with Start+Start (both orders), navigation, both players
 keys = [(30, 'K1', 'd'), (33, 'K2', 'd'), (70, 'K1', 'u'), (71, 'K2', 'u'),                         # open (1 then 2)

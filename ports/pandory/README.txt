@@ -15,14 +15,12 @@ CONTROLS (the cabinet)
   In lists and menus: arrows move, A (or K) chooses, B (or L) goes back.
 
 SHORTCUTS IN THE GAME
-  E (hold)         rewind
   F (hold)         fast forward (3x)
-                   (rewind goes back about 20 seconds, at twice the speed of the game)
   Select + F       save state (to the current slot)
   Select + E       load state
   Select + D       slow motion on / off (half speed)
   The menu does all of this too, and chooses the state slot (1 to 4).
-  Sound is off while rewinding, fast forwarding or in slow motion.
+  Sound is off while fast forwarding or in slow motion. Every picture is drawn (no frame skip). E does nothing (rewind was removed).
 
 FILES
   saves/<game>.sav       battery saves (written when the game is left)
@@ -32,8 +30,6 @@ FILES
 
 SWITCHES (set in the launcher)
   NESTOPIA_PROFILE=1     frame timing in the log (set in this test build)
-  NESTOPIA_FRAMESKIP=0   never skip a picture
-  NESTOPIA_REWIND=0      no rewind snapshots (saves a little time every second frame; E then does nothing)
   NESTOPIA_FILTER=0      sharp (nearest) scaling instead of smooth (fit mode only)
   NESTOPIA_SCALE=integer|fit|stretch   picture size: integer = whole-number factor (2x = 512x448 on 640x480), fit = pixel-correct 8:7,
                          stretch = 4:3 over the whole screen. Default: fit on 640x480, integer on other screens.
