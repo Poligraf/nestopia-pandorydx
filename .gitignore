@@ -4,3 +4,8 @@
 *.dll
 nestopia/
 objs/
+build/
+*.orig
+*.rej
+__pycache__/
+*.log
