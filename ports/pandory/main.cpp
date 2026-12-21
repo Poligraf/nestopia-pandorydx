@@ -711,6 +711,10 @@ int g_menuSel = 0;
 const char *kMenuItems[] = { "Resume", "Reset", "Save state", "Load state", "State slot", "Slow motion", "Picture", "Choose another game", "Quit" };
 const int kMenuCount = 9;
 int g_aspect = 0; // 0: pixel-correct 8:7, 1: 4:3 full screen
+// g_integer: whole-number factor with nearest filtering (chosen at start from the output size; NESTOPIA_SCALE=integer|fit|stretch).
+bool g_integer = false;
+int g_outW = 640, g_outH = 480;
+int integer_factor(int ow, int oh) { return std::min(ow / 256, oh / kCropH); }
 
 void menu_draw() {
     ui_clear(kDim);
@@ -719,7 +723,7 @@ void menu_draw() {
         char line[48];
         if (i == 4) snprintf(line, sizeof line, "State slot: %d of 4", S.slot.load() + 1);
         else if (i == 5) snprintf(line, sizeof line, "Slow motion: %s", S.speedSlow.load() ? "on (half speed)" : "off");
-        else if (i == 6) snprintf(line, sizeof line, "Picture: %s", g_aspect ? "4:3 full screen" : "pixel correct 8:7");
+        else if (i == 6) snprintf(line, sizeof line, "Picture: %s", g_aspect ? "4:3 full screen" : g_integer ? "whole-number scale" : "pixel correct 8:7");
         else snprintf(line, sizeof line, "%s", kMenuItems[i]);
         bool sel = i == g_menuSel;
         if (sel) ui_text(16, 32 + i * 12, ">", kOrange);
@@ -740,6 +744,10 @@ SDL_Window *g_win = NULL;
 SDL_Renderer *g_ren = NULL;
 SDL_Texture *g_gameTex = NULL, *g_uiTex = NULL;
 bool g_haveFrame = false;
+// The keys held now, kept from the key-down / key-up events (SDL_GetKeyboardState does not follow events that are pushed,
+// which the host button test does: the test then goes through the same path as the cabinet's keys).
+Uint8 g_keys[SDL_NUM_SCANCODES];
+// Picture size: 0 = the default of the mode (pixel-correct 8:7 fit, or the integer factor), 1 = 4:3 full screen.
 
 void game_pause(bool on) {
     if (on) {
@@ -758,7 +766,10 @@ void draw_game(bool osdOn, const char *osdText) {
         SDL_GetRendererOutputSize(g_ren, &ow, &oh);
         SDL_Rect dst;
         if (g_aspect == 1) { dst.x = 0; dst.y = 0; dst.w = ow; dst.h = oh; }
-        else {
+        else if (g_integer && integer_factor(ow, oh) >= 1) {
+            int n = integer_factor(ow, oh);
+            dst.w = 256 * n; dst.h = kCropH * n; dst.x = (ow - dst.w) / 2; dst.y = (oh - dst.h) / 2;
+        } else {
             double aw = 256.0 * 8.0 / 7.0, ah = kCropH;
             double sc = std::min(ow / aw, oh / ah);
             dst.w = (int)(aw * sc); dst.h = (int)(ah * sc);
@@ -870,14 +881,35 @@ int main(int argc, char **argv) {
     }
 
     // ----- window, renderer
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, g_filterLinear ? "1" : "0");
-    g_win = SDL_CreateWindow("Nestopia", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 640, 480, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    int winW = 640, winH = 480; Uint32 winFlags = SDL_WINDOW_FULLSCREEN_DESKTOP;
+#ifdef NESTOPIA_PANDORY_TEST // host builds only: a window of an exact size (NESTOPIA_TEST_WINDOW=1280x720)
+    if (getenv("NESTOPIA_TEST_WINDOW") && sscanf(getenv("NESTOPIA_TEST_WINDOW"), "%dx%d", &winW, &winH) == 2) winFlags = 0;
+#endif
+    g_win = SDL_CreateWindow("Nestopia", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, winW, winH, winFlags);
     if (!g_win) { logf("SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
     g_ren = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_ACCELERATED);
     if (!g_ren) { logf("accelerated renderer: %s; trying the software renderer\n", SDL_GetError()); g_ren = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_SOFTWARE); }
     if (!g_ren) { logf("SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
     { SDL_RendererInfo ri; SDL_GetRendererInfo(g_ren, &ri); logf("Renderer: %s (%s)\n", ri.name, (ri.flags & SDL_RENDERER_ACCELERATED) ? "accelerated" : "software"); }
     SDL_ShowCursor(SDL_DISABLE);
+    {   // Picture size (CLAUDE.md 5): the GPU scales, the CPU does nothing extra. 640x480 keeps the pixel-correct fit;
+        // other outputs get a whole-number factor when that leaves a big enough picture.
+        SDL_GetRendererOutputSize(g_ren, &g_outW, &g_outH);
+        int n = integer_factor(g_outW, g_outH);
+        const char *want = getenv("NESTOPIA_SCALE");
+        bool bigEnough = n >= 1 && kCropH * n * 10 >= g_outH * 6;
+        if (want && !strcmp(want, "integer")) g_integer = n >= 1;
+        else if (want && !strcmp(want, "fit")) g_integer = false;
+        else if (want && !strcmp(want, "stretch")) { g_integer = false; g_aspect = 1; }
+        else g_integer = bigEnough && !(g_outW == 640 && g_outH == 480);
+        if (g_aspect == 1) logf("display: %dx%d, game 256x%d, stretched to the whole screen (NESTOPIA_SCALE=stretch)\n", g_outW, g_outH, kCropH);
+        else if (g_integer) logf("display: %dx%d, game 256x%d, integer %dx (%dx%d)\n", g_outW, g_outH, kCropH, n, 256 * n, kCropH * n);
+        else {
+            double aw = 256.0 * 8.0 / 7.0, sc = std::min(g_outW / aw, g_outH / (double)kCropH);
+            logf("display: %dx%d, game 256x%d, fit %.2fx 8:7 (%dx%d)\n", g_outW, g_outH, kCropH, sc, (int)(aw * sc), (int)(kCropH * sc));
+        }
+    }
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, (g_filterLinear && !g_integer) ? "1" : "0"); // 2.0.7: the filter is fixed at creation
     g_gameTex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, 256, Video::Output::HEIGHT);
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0"); // the overlay: crisp
     g_uiTex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, kUiW, kUiH);
@@ -892,12 +924,20 @@ int main(int argc, char **argv) {
     SDL_AudioSpec want, have;
     SDL_zero(want);
     want.freq = kRate; want.format = AUDIO_S16SYS; want.channels = 1; want.samples = 1024; want.callback = audio_cb;
-    SDL_AudioDeviceID adev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (adev == 0) logf("Audio: %s\n", SDL_GetError());
+    // The card can be busy at start ("Device or resource busy" on SDL's default PCM): the launcher sets AUDIODEV=internal;
+    // retry a few times, then try the other choice (AUDIODEV unset, never an empty string), and log every failure.
+    SDL_AudioDeviceID adev = 0;
+    for (int attempt = 0; attempt < 8 && adev == 0; ++attempt) {
+        if (attempt == 4 && getenv("AUDIODEV")) { logf("audio: giving up AUDIODEV=%s, trying the default device\n", getenv("AUDIODEV")); unsetenv("AUDIODEV"); }
+        if (attempt) SDL_Delay(250);
+        adev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+        if (adev == 0) logf("audio: open failed (try %d, AUDIODEV=%s): %s\n", attempt + 1, getenv("AUDIODEV") ? getenv("AUDIODEV") : "(unset)", SDL_GetError());
+    }
+    if (adev == 0) logf("Audio: no sound\n");
     else {
         g_channels = have.channels;
-        logf("audio: opened, device %d Hz, %d channels, %d frames a buffer (%s)\n", have.freq, have.channels, have.samples,
-             SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?");
+        logf("audio: opened, device %d Hz, %d channels, %d frames a buffer (%s), AUDIODEV=%s\n", have.freq, have.channels, have.samples,
+             SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?", getenv("AUDIODEV") ? getenv("AUDIODEV") : "(unset)");
         SDL_PauseAudioDevice(adev, 0);
         S.audioOk.store(1);
     }
@@ -918,7 +958,7 @@ int main(int argc, char **argv) {
     bool chordLatched = false;
     uint32_t osdShownSeq = 0, osdUntil = 0;
     char osdText[64] = "";
-    const Uint8 *ks = SDL_GetKeyboardState(NULL);
+    const Uint8 *ks = g_keys;
 
     auto start_game = [&](const std::string &path) -> bool {
         game_pause(true);
@@ -946,12 +986,43 @@ int main(int argc, char **argv) {
     if (screen == SCR_BROWSER) browser_draw(message.c_str());
 
     bool quit = false;
+#ifdef NESTOPIA_PANDORY_TEST
+    // Host test hooks (never built for the device). NESTOPIA_TEST_KEYS="frame:scancode:d;frame:scancode:u;..." pushes real
+    // SDL_KEYDOWN / SDL_KEYUP events with the cabinet's scancodes into the event queue, one main-loop pass per "frame", so the
+    // game's own input path handles them. Every change of state is printed as a "T" line. NESTOPIA_TEST_EXIT=<frame> ends the run,
+    // NESTOPIA_TEST_SHOT="<frame>:<path>" writes the window and the source picture (PPM) after that frame.
+    struct TestKey { int frame, sc; bool down; };
+    std::vector<TestKey> tkeys;
+    if (const char *tk = getenv("NESTOPIA_TEST_KEYS")) {
+        const char *q = tk; int f, sc; char ud;
+        while (sscanf(q, "%d:%d:%c", &f, &sc, &ud) == 3) {
+            tkeys.push_back({ f, sc, ud == 'd' });
+            const char *semi = strchr(q, ';'); if (!semi) break; q = semi + 1;
+        }
+    }
+    int tExit = getenv("NESTOPIA_TEST_EXIT") ? atoi(getenv("NESTOPIA_TEST_EXIT")) : 0;
+    int tShotFrame = -1; std::string tShotPath;
+    if (const char *sh = getenv("NESTOPIA_TEST_SHOT")) { tShotFrame = atoi(sh); const char *c = strchr(sh, ':'); if (c) tShotPath = c + 1; }
+    int tFrame = 0; char tLast[256] = "";
+    bool tLimit = false;
+#endif
     while (!quit) {
+#ifdef NESTOPIA_PANDORY_TEST
+        ++tFrame;
+        for (size_t i = 0; i < tkeys.size(); ++i) if (tkeys[i].frame == tFrame) {
+            SDL_Event te; SDL_zero(te);
+            te.type = tkeys[i].down ? SDL_KEYDOWN : SDL_KEYUP; te.key.state = tkeys[i].down ? SDL_PRESSED : SDL_RELEASED;
+            te.key.repeat = 0; te.key.keysym.scancode = (SDL_Scancode)tkeys[i].sc;
+            SDL_PushEvent(&te);
+        }
+#endif
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) { quit = true; break; }
+            if (ev.type == SDL_KEYUP && ev.key.keysym.scancode < SDL_NUM_SCANCODES) g_keys[ev.key.keysym.scancode] = 0;
             if (ev.type != SDL_KEYDOWN) continue;
             SDL_Scancode sc = ev.key.keysym.scancode;
+            if (sc < SDL_NUM_SCANCODES) g_keys[sc] = 1;
             bool rep = ev.key.repeat != 0;
             if (keyLogged < 24 && !rep) { logf("key: scancode %d\n", (int)sc); ++keyLogged; }
 
@@ -1066,6 +1137,18 @@ int main(int argc, char **argv) {
         bool osdOn = SDL_GetTicks() < osdUntil;
         if (S.ff.load() || S.rw.load()) { snprintf(osdText, sizeof osdText, "%s", S.rw.load() ? "<< Rewind" : "Fast forward >>"); osdOn = true; osdUntil = 0; }
 
+#ifdef NESTOPIA_PANDORY_TEST
+        {
+            char now[256];
+            snprintf(now, sizeof now, "screen=%s pad0=%x pad1=%x rewind=%d ffwd=%d slow=%d slot=%d menusel=%d sel=%d running=%d",
+                     screen == SCR_BROWSER ? "browser" : screen == SCR_MENU ? "menu" : "play", (unsigned)g_padBits[0].load(),
+                     (unsigned)g_padBits[1].load(), (int)S.rw.load(), (int)S.ff.load(), (int)S.speedSlow.load(), (int)S.slot.load(),
+                     g_menuSel, g_sel, (int)S.running.load());
+            if (strcmp(now, tLast)) { fprintf(stderr, "T f=%d %s\n", tFrame, now); strcpy(tLast, now); }
+            if (tExit && tFrame >= tExit) { tLimit = true; quit = true; }
+        }
+#endif
+
         // Pictures
         bool newFrame = false;
         if (screen == SCR_PLAY || screen == SCR_MENU) {
@@ -1105,7 +1188,27 @@ int main(int argc, char **argv) {
             SDL_RenderPresent(g_ren);
         }
         if (screen == SCR_PLAY && !S.running.load()) SDL_Delay(5);
+#ifdef NESTOPIA_PANDORY_TEST
+        if (tFrame == tShotFrame && !tShotPath.empty()) {
+            int w, h; SDL_GetRendererOutputSize(g_ren, &w, &h);
+            std::vector<uint32_t> px((size_t)w * h);
+            if (SDL_RenderReadPixels(g_ren, NULL, SDL_PIXELFORMAT_ARGB8888, px.data(), w * 4) == 0) {
+                FILE *f = fopen(tShotPath.c_str(), "wb"); fprintf(f, "P6\n%d %d\n255\n", w, h);
+                for (size_t i = 0; i < px.size(); ++i) { unsigned char c[3] = { (unsigned char)(px[i] >> 16), (unsigned char)(px[i] >> 8), (unsigned char)px[i] }; fwrite(c, 1, 3, f); }
+                fclose(f);
+                f = fopen((tShotPath + ".src").c_str(), "wb"); fprintf(f, "P6\n256 %d\n255\n", kCropH);
+                for (int y = 0; y < kCropH; ++y) for (int x = 0; x < 256; ++x) {
+                    uint32_t v = S.buf[S.front][(kCropTop + y) * (kPitch / 4) + x];
+                    unsigned char c[3] = { (unsigned char)(v >> 16), (unsigned char)(v >> 8), (unsigned char)v }; fwrite(c, 1, 3, f); }
+                fclose(f);
+                fprintf(stderr, "T shot %dx%d written\n", w, h);
+            } else fprintf(stderr, "T shot failed: %s\n", SDL_GetError());
+        }
+#endif
     }
+#ifdef NESTOPIA_PANDORY_TEST
+    fprintf(stderr, "T exit: %s\n", tLimit ? "frame limit" : "game quit");
+#endif
 
     S.quit.store(1);
     S.running.store(0);
