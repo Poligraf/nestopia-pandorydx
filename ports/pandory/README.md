@@ -1,0 +1,33 @@
+# Nestopia JG for the Pandory DX
+
+Upstream: **Nestopia JG 2.0.0**, https://gitlab.com/jgemu/nestopia, tag 2.0.0, from the source archive `nestopia-2_0_0.zip`
+(sha256 `60608e3db6a5c1e9c71bbd35d778e86a78f951f078f943cef80bd90584dfe594`). The archive carries no git history, so there is
+no commit hash to name: the release tag is the reference. `nestopia-pandory.patch` applies to exactly the unpacked archive
+(`cd nestopia-2.0.0 && patch -p1 < nestopia-pandory.patch`).
+
+The release is a Jolly Good API module (`jg.cpp`). This port leaves `jg.cpp` out of the build and adds a small SDL2 front end,
+`ports/pandory/main.cpp`, that drives the core directly, plus a `CMakeLists.txt`. The core in `src/` is untouched.
+
+## Build
+
+    git clone --depth 1 https://github.com/Poligraf/pandorydx-toolchain.git
+    git clone --depth 1 --branch release-2.0.7 https://github.com/libsdl-org/SDL
+    cmake -S . -B build/pandory -G Ninja -DCMAKE_TOOLCHAIN_FILE=$PWD/ports/pandory/linaro_armhf.cmake \
+          -DNESTOPIA_PANDORY_SDK=/path/to/pandorydx-toolchain -DNESTOPIA_SDL2_INCLUDE=/path/to/SDL/include \
+          -DCMAKE_BUILD_TYPE=Release
+    cmake --build build/pandory
+
+Output: `build/pandory/bin/pandory/nestopia/nestopia`. Without `NESTOPIA_PANDORY_SDK` a PC build is made.
+Unit test of the Start keys: `cd ports/pandory/tests && g++ -std=c++11 -I.. startfilter_test.cpp && ./a.out`.
+
+## Design
+
+* Threads: main (window, GL context, events, upload/present, menus), emulator (core, audio ring, rewind / fast forward / slow
+  motion pacing, save states), SDL's audio callback. Pictures go through a triple buffer.
+* No GL context handover: everything that touches SDL's renderer stays on the main thread (playbook 6.2).
+* Frame skip: a picture is not drawn after a frame that ended late (never two in a row); fast forward draws every third.
+* Rewind: 2.0.0 has no rewinder in the core, so the front end keeps a save-state snapshot every second frame (about 20 s,
+  at most 20 MB) and steps back one snapshot a frame.
+* The NTSC filter is compiled in the core but never selected: it is the costliest option.
+* `ports/pandory/zlib/` holds zlib 1.2.3's headers only, for reading .zip games; the device's libz.so.1 is linked.
+* Self test (headless, e.g. under qemu), also checks rewind: `NESTOPIA_SELFTEST=300 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy nestopia game.nes`.
