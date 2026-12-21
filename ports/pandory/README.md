@@ -27,6 +27,8 @@ Unit test of the Start keys: `cd ports/pandory/tests && g++ -std=c++11 -I.. star
 * Threads: main (window, GL context, events, upload/present, menus), emulator (core, audio ring, fast forward / slow
   motion pacing, save states), SDL's audio callback. Pictures go through a triple buffer.
 * No GL context handover: everything that touches SDL's renderer stays on the main thread (playbook 6.2).
+* Pacing: frames are spaced by the clock (the audio card takes sound in 1024-sample steps, which made frames come in bursts 0.3 ms and 22 ms
+  apart); the sound ring level, averaged, trims the frame time by at most 1%. The `profile:` line shows the frame interval and how many were uneven.
 * No frame skip: every picture is drawn; only fast forward draws every third. No rewind (removed after a device test).
 * Sound: the core reports how many samples it wrote (about 798.7 a frame) and writes no more than `length[0]` next time, so
   `length[0]` is reset after every frame and the samples are pushed from the unlock callback (as upstream's jg.cpp does).

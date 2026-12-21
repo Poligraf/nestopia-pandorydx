@@ -490,6 +490,8 @@ int emu_thread(void *) {
     uint64_t winStart = now_us(), execUs = 0;
     unsigned winFrames = 0, uppedAtStart = 0;
     uint64_t waitUs = 0;
+    double fillAvg = 2.0 * S.spf;   // the sound ring's fill level, averaged over frames
+    uint64_t lastStart = 0; double dtMin = 1e9, dtMax = 0; unsigned dtUneven = 0; // frame start to frame start, ms
     (void)uppedAtStart;
 
     while (!S.quit.load()) {
@@ -513,20 +515,27 @@ int emu_thread(void *) {
         const bool special = ff || slow || !S.audioOk.load(); // no sound device: pace by the clock
         const double fps = S.pal ? kPalFps : kNtscFps;
 
-        // Pacing
+        // Pacing. Frames are spaced by the clock, so they come out evenly (pacing by the audio card's 1024-sample steps gave
+        // frames in bursts: 0.3 ms then 22 ms apart, which looks like lag). The sound ring's fill level, averaged over
+        // many frames, only trims the frame time by at most 1% so that the sound card and the clock cannot drift apart.
         uint64_t w0 = now_us();
+        double factor = ff ? 3.0 : (slow ? 0.5 : 1.0);
+        double period = 1000000.0 / (fps * factor);
         if (!special) {
-            // The audio clock: wait until the ring holds less than two frames of sound.
-            while (!S.quit.load() && !S.wantPause.load() && ring_fill() > 2 * S.spf) SDL_Delay(1);
-            deadline = now_us();
+            fillAvg += 0.02 * ((double)ring_fill() - fillAvg);
+            double err = (fillAvg - 2.0 * S.spf) / (2.0 * S.spf);   // above target: the card is behind, so slow down a little
+            period *= 1.0 + std::max(-0.01, std::min(0.01, err * 0.05));
         } else {
-            double factor = ff ? 3.0 : (slow ? 0.5 : 1.0);
-            deadline += (uint64_t)(1000000.0 / (fps * factor));
-            uint64_t n = now_us();
-            if (deadline > n) { if (deadline - n > 1500) SDL_Delay((uint32_t)((deadline - n - 500) / 1000)); while (now_us() < deadline) {} }
-            else if (n - deadline > 100000) deadline = n; // far behind: do not try to catch up
+            fillAvg = 2.0 * S.spf;
         }
+        deadline += (uint64_t)period;
+        uint64_t n = now_us();
+        if (deadline > n) { if (deadline - n > 1500) SDL_Delay((uint32_t)((deadline - n - 500) / 1000)); while (now_us() < deadline) {} }
+        else if (n - deadline > 100000) deadline = n; // far behind: do not try to catch up
         waitUs += now_us() - w0;
+        {   uint64_t ts = now_us();
+            if (lastStart) { double dt = (ts - lastStart) / 1000.0; dtMin = std::min(dtMin, dt); dtMax = std::max(dtMax, dt); if (dt < 12.0 || dt > 22.0) ++dtUneven; }
+            lastStart = ts; }
         g_pushAudio = !special;
         if (special) S.rpos.store(S.wpos.load()); // silence while the speed is not normal
 
@@ -563,10 +572,11 @@ int emu_thread(void *) {
             if (g_profile && !special) {
                 uint32_t pc = S.presCount.exchange(0), pu = S.presUs.exchange(0), up = S.upUs.exchange(0);
                 logf("profile: %.1f fps | emu %.1f ms (execute) | picture %.1f (upload %.1f present %.1f) | wait %.1f ms a frame "
-                     "| audio %u\n",
+                     "| frame interval %.1f..%.1f ms, %u of %u uneven (under 12 or over 22 ms) | audio %u\n",
                      winFrames * 1e6 / (double)(t - winStart), execUs / 1000.0 / winFrames,
                      pc ? (up + pu) / 1000.0 / pc : 0.0, pc ? up / 1000.0 / pc : 0.0, pc ? pu / 1000.0 / pc : 0.0,
-                     waitUs / 1000.0 / winFrames, ring_fill());
+                     waitUs / 1000.0 / winFrames, dtMin, dtMax, dtUneven, winFrames, ring_fill());
+            dtMin = 1e9; dtMax = 0; dtUneven = 0;
             }
             winStart = t; winFrames = 0; execUs = waitUs = 0;
         }
